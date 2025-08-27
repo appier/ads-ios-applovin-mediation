@@ -91,7 +91,7 @@ jobs:
   release_success_message:
     needs: [release_framework]
     if: success() && contains(needs.*.result, 'success')
-    uses: appier/ads-ios-sdk/.github/workflows/Send_message_to_slack.yml
+    uses: appier/appier-ios-framework/.github/workflows/Send_message_to_slack.yml@master
     secrets: inherit
     with:
       is_success: "true"
@@ -99,7 +99,7 @@ jobs:
   release_fail_message:
     needs: [release_framework]
     if: failure()
-    uses: appier/ads-ios-sdk/.github/workflows/Send_message_to_slack.yml
+    uses: appier/appier-ios-framework/.github/workflows/Send_message_to_slack.yml@master
     secrets: inherit
     with:
       is_success: "false"
