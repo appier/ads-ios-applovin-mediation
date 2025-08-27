@@ -1,0 +1,105 @@
+name: Release framework
+
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - 'master'
+
+  workflow_dispatch:
+    inputs:
+      skip_add_tag_and_release:
+        default: false
+        type: boolean
+
+      skip_deploy_pod_framework:
+        default: false
+        type: boolean
+
+      skip_deploy_pod_extension:
+        default: false
+        type: boolean
+        
+jobs:
+  release_framework:
+    if: github.event_name == 'workflow_dispatch' || ((startsWith(github.head_ref, 'release') || startsWith(github.head_ref, 'prerelease')) && github.event.pull_request.merged == true)
+    environment: ENV
+    runs-on: macos-latest
+    steps:
+
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Xcode
+      if: ${{ runner.environment != 'self-hosted' }}
+      run: sudo xcode-select -s /Applications/Xcode_${{ vars.XCODE_VERSION }}.app/Contents/Developer
+      shell: bash
+
+    - name: Setup gem
+      uses: appier/appier-ios-framework/.github/actions/install_gem_dependencies@master
+      with:
+        gemfile_hash: ${{ hashFiles('**/Gemfile.lock') }}
+
+    - name: Github release
+      if: ${{ !inputs.skip_add_tag_and_release }}
+      env:
+        GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      run: | 
+        # Get the title from the PR event payload
+        PR_TITLE="${{ github.event.pull_request.title }}"
+        echo "PR Title: $PR_TITLE"
+
+        # Use grep with a regex to extract the version (format vX.Y.Z) from the title
+        # The -oP flag outputs only the matched part
+        VERSION=$(echo "$PR_TITLE" | grep -oP 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1)
+
+        if [[ -z "$VERSION" ]]; then
+          echo "Version number in 'vX.Y.Z' format not found in PR title."
+          echo "Stopping workflow."
+          exit 0 # Exit gracefully, not as a failure
+        fi
+
+        echo "Detected version: $VERSION"
+        
+        TAG_NAME="${VERSION#v}"
+        echo "Creating tag for SPM compatibility: $TAG_NAME"
+
+        # Check if the tag already exists
+        if git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
+          echo "Tag $TAG_NAME already exists, skipping release creation."
+          exit 0
+        fi
+
+        echo "Creating GitHub Release and corresponding tag..."
+
+        # Use the GitHub CLI to create the release
+        # --generate-notes will automatically create release notes from commits since the last release
+        gh release create "$TAG_NAME" \
+           --title "$VERSION" \
+           --generate-notes
+
+        echo "GitHub Release $VERSION was created successfully!"
+
+    - name: Deploy pods framework
+      if: ${{ !inputs.skip_deploy_pod_framework }}
+      env:
+        COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
+      run: |
+        sh "pod trunk push AppierAdsApplovinMediation.podspec --allow-warnings"
+
+  release_success_message:
+    needs: [release_framework]
+    if: success() && contains(needs.*.result, 'success')
+    uses: appier/ads-ios-sdk/.github/workflows/Send_message_to_slack.yml
+    secrets: inherit
+    with:
+      is_success: "true"
+
+  release_fail_message:
+    needs: [release_framework]
+    if: failure()
+    uses: appier/ads-ios-sdk/.github/workflows/Send_message_to_slack.yml
+    secrets: inherit
+    with:
+      is_success: "false"
