@@ -1,7 +1,20 @@
 #import "AppierMediationAdapter.h"
-#import <AppierAds/AppierAds-Swift.h>
+#import "MAAppierNativeAd.h"
+@import AppierAds;
 
-#define ADAPTER_VERSION @"0.0.1"
+@interface APRNativeAd (APRMaxNativeAdTracking) <APRMaxNativeAdTracking>
+@end
+
+@implementation APRNativeAd (APRMaxNativeAdTracking)
+@end
+
+#define ADAPTER_VERSION @"2.0.0"
+
+/// The error for a failed load, with the Appier reason as its message. MAX documents
+/// `mediatedNetworkErrorMessage` for display failures only, so the reason does not go there.
+static MAAdapterError *APRMaxLoadError(APRError *error) {
+    return [MAAdapterError errorWithCode:MAAdapterError.errorCodeUnspecified errorString:error.description];
+}
 
 @interface APRInterstitialAdDelegate: NSObject<APRInterstitialAdDelegate>
 @property (nonatomic, weak) AppierMediationAdapter *parentAdapter;
@@ -27,17 +40,12 @@
                             andNotify:(id<MANativeAdAdapterDelegate>)delegate;
 @end
 
-@interface MAAppierNativeAd : MANativeAd
-@property (nonatomic, weak) AppierMediationAdapter *parentAdapter;
-- (instancetype)initWithParentAdapter:(AppierMediationAdapter *)parentAdapter builderBlock:(NS_NOESCAPE MANativeAdBuilderBlock)builderBlock;
-- (instancetype)initWithFormat:(MAAdFormat *)format builderBlock:(NS_NOESCAPE MANativeAdBuilderBlock)builderBlock NS_UNAVAILABLE;
-@end
-
 @interface AppierMediationAdapter ()
 
 @property (nonatomic, strong) APRInterstitialAd *aprInterstitialAd;
 @property (nonatomic, strong) APRNativeAd *aprNativeAd;
 @property (nonatomic, strong) APRBannerAd *aprBannerAd;
+@property (nonatomic, strong) MAAppierNativeAd *maxNativeAd;
 
 @property (nonatomic, strong) APRInterstitialAdDelegate *interstitialAdDelegate;
 @property (nonatomic, strong) APRAdViewDelegate *adViewDelegate;
@@ -63,6 +71,8 @@ static APRLogger *aprLogger;
     self.interstitialAdDelegate.delegate = nil;
     self.interstitialAdDelegate = nil;
     
+    [self.maxNativeAd destroy];
+    self.maxNativeAd = nil;
     self.aprNativeAd.delegate = nil;
     self.aprNativeAd = nil;
     self.nativeAdViewDelegate.delegate = nil;
@@ -78,7 +88,7 @@ static APRLogger *aprLogger;
 
 - (NSString *)SDKVersion
 {
-    return [NSString stringWithFormat:@"%ld", (long)[APRAds version]];
+    return [APRAds shared].version;
 }
 
 - (NSString *)adapterVersion
@@ -89,16 +99,15 @@ static APRLogger *aprLogger;
 - (void)initializeWithParameters:(id<MAAdapterInitializationParameters>)parameters completionHandler:(void (^)(MAAdapterInitializationStatus, NSString *_Nullable))completionHandler {
     [aprLogger debugLog:@"initializeWithParameters"];
     
-    // TEST ONLY
-    [APRAds shared].configuration.testMode = APRTestModeBid;
     [[APRAds shared] startWithCompletion:^(BOOL success) {
         if(success){
             [aprLogger debugLog:@"APRAds SDK initialized successfully"];
-            completionHandler(MAAdapterInitializationStatusInitializedSuccess, nil);
         } else {
-            [aprLogger debugLog:@"Failed to initialize APRAds SDK"];
-            completionHandler(MAAdapterInitializationStatusInitializedFailure, @"Failed to initialize APRAds SDK");
+            // Ads load without the App Store ID and the SKAdNetwork IDs, so MAX must not take this
+            // for a broken adapter.
+            [aprLogger errorLog:@"APRAds SDK started, but fetching the App Store ID or the SKAdNetwork IDs failed"];
         }
+        completionHandler(MAAdapterInitializationStatusInitializedSuccess, nil);
     }];
 }
 
@@ -126,12 +135,19 @@ static APRLogger *aprLogger;
     NSString *placementId = parameters.thirdPartyAdPlacementIdentifier;
     NSString *adUnitId = parameters.adUnitIdentifier;
     [aprLogger debugLog:[NSString stringWithFormat:@"Show Interstitial Ad... placemendId = %@, adUnitId = %@", placementId, adUnitId]];
-    if(self.aprInterstitialAd != nil){
-        [self.aprInterstitialAd show];
-    }else{
+    if(self.aprInterstitialAd == nil){
         [aprLogger errorLog:@"aprInterstitialAd is nil"];
         [delegate didFailToDisplayInterstitialAdWithError: MAAdapterError.adDisplayFailedError];
+        return;
     }
+    UIViewController *presentingViewController = parameters.presentingViewController ?: [ALUtils topViewControllerFromKeyWindow];
+    if(presentingViewController == nil){
+        // show(from:) takes a non-null view controller.
+        [aprLogger errorLog:@"No view controller to present the interstitial from"];
+        [delegate didFailToDisplayInterstitialAdWithError: MAAdapterError.adDisplayFailedError];
+        return;
+    }
+    [self.aprInterstitialAd showFrom:presentingViewController];
 }
 
 #pragma mark - MAAdViewAdapter Methods
@@ -172,42 +188,23 @@ static APRLogger *aprLogger;
     dispatchOnMainQueue(^{
         [self.aprNativeAd loadAd];
     });
-    
 }
 
 - (void)renderAPRNativeAd:(APRNativeAd *)nativeAd
                 andNotify:(id<MANativeAdAdapterDelegate>)delegate
 {
-    // `nativeAd` may be nil if the adapter is destroyed before the ad loaded (timed out).
     if (!nativeAd)
     {
         [delegate didFailToLoadNativeAdWithError: MAAdapterError.noFill];
         return;
     }
     
-    // Ensure UI rendering is done on main queue
     dispatchOnMainQueue(^{
-        MANativeAd *maxNativeAd = [[MAAppierNativeAd alloc] initWithParentAdapter: self builderBlock:^(MANativeAdBuilder *builder) {
-            builder.title = nativeAd.title;
-            builder.body = nativeAd.mainText;
-            builder.callToAction = nativeAd.callToAction;
-            builder.icon = [[MANativeAdImage alloc] initWithImage: nativeAd.iconImage];
-            
-            UIImageView *optionView = [[UIImageView alloc] init];
-            optionView.translatesAutoresizingMaskIntoConstraints = NO;
-            [optionView setImage: nativeAd.privacyInformationImage];
-            builder.optionsView = optionView;
-            
-            UIImageView *imageView = [[UIImageView alloc] init];
-            imageView.translatesAutoresizingMaskIntoConstraints = NO;
-            [imageView setImage: nativeAd.mainImage];
-            builder.mediaView = imageView;
-        }];
-        
+        MAAppierNativeAd *maxNativeAd = [[MAAppierNativeAd alloc] initWithTracking:nativeAd delegate:delegate];
+        self.maxNativeAd = maxNativeAd;
         [delegate didLoadAdForNativeAd: maxNativeAd withExtraInfo: nil];
     });
 }
-
 
 @end
 
@@ -215,38 +212,38 @@ static APRLogger *aprLogger;
 
 #pragma mark - APRInterstitialAdDelegate
 
-- (void)onAdNoBid:(APRInterstitialAd *)interstitialAd {
-    [aprLogger debugLog:@"onAdNoBid"];
+- (void)onInterstitialAdNoBid:(APRInterstitialAd *)interstitialAd {
+    [aprLogger debugLog:@"onInterstitialAdNoBid"];
     [self.delegate didFailToLoadInterstitialAdWithError:MAAdapterError.noFill];
 }
 
-- (void)onAdLoaded:(APRInterstitialAd *)interstitialAd {
-    [aprLogger debugLog:@"onAdLoaded"];
+- (void)onInterstitialAdLoaded:(APRInterstitialAd *)interstitialAd {
+    [aprLogger debugLog:@"onInterstitialAdLoaded"];
     [self.delegate didLoadInterstitialAd];
 }
 
-- (void)onAdLoadedFailed:(APRInterstitialAd *)interstitialAd error:(APRError *)error {
-    [aprLogger debugLog:[NSString stringWithFormat:@"onAdLoadedFailed: %@", error.description]];
-    [self.delegate didFailToLoadInterstitialAdWithError:MAAdapterError.unspecified];
+- (void)onInterstitialAdLoadedFailed:(APRInterstitialAd *)interstitialAd error:(APRError *)error {
+    [aprLogger debugLog:[NSString stringWithFormat:@"onInterstitialAdLoadedFailed: %@", error.description]];
+    [self.delegate didFailToLoadInterstitialAdWithError:APRMaxLoadError(error)];
 }
 
-- (void)onAdShown:(APRInterstitialAd *)interstitialAd {
-    [aprLogger debugLog:@"onAdShown"];
+- (void)onInterstitialAdShown:(APRInterstitialAd *)interstitialAd {
+    [aprLogger debugLog:@"onInterstitialAdShown"];
     [self.delegate didDisplayInterstitialAd];
 }
 
-- (void)onAdShownFailed:(APRInterstitialAd *)interstitialAd {
-    [aprLogger debugLog:@"onAdShownFailed"];
+- (void)onInterstitialAdShownFailed:(APRInterstitialAd *)interstitialAd {
+    [aprLogger debugLog:@"onInterstitialAdShownFailed"];
     [self.delegate didFailToDisplayInterstitialAdWithError:MAAdapterError.unspecified];
 }
 
-- (void)onAdDismiss:(APRInterstitialAd *)interstitialAd {
-    [aprLogger debugLog:@"onAdDismiss"];
+- (void)onInterstitialAdDismiss:(APRInterstitialAd *)interstitialAd {
+    [aprLogger debugLog:@"onInterstitialAdDismiss"];
     [self.delegate didHideInterstitialAd];
 }
 
-- (void)onAdClickedRecorded:(APRInterstitialAd *)interstitialAd {
-    [aprLogger debugLog:@"onAdClickedRecorded"];
+- (void)onInterstitialAdClickedRecorded:(APRInterstitialAd *)interstitialAd {
+    [aprLogger debugLog:@"onInterstitialAdClickedRecorded"];
     [self.delegate didClickInterstitialAd];
 }
 
@@ -265,35 +262,36 @@ static APRLogger *aprLogger;
 
 #pragma mark - APRAdViewDelegate
 
-- (void)onAdClickedRecorded:(APRBannerAd * _Nonnull)bannerAd {
-    [aprLogger debugLog:@"onAdClickedRecorded"];
+- (void)onBannerAdClickedRecorded:(APRBannerAd * _Nonnull)bannerAd {
+    [aprLogger debugLog:@"onBannerAdClickedRecorded"];
     [self.delegate didClickAdViewAd];
 }
 
-- (void)onAdClickedRecordedFailed:(APRBannerAd * _Nonnull)bannerAd error:(APRError * _Nonnull)error {
-    [aprLogger debugLog:[NSString stringWithFormat:@"onAdClickedRecordedFailed: %@", error.description]];
+- (void)onBannerAdClickedRecordedFailed:(APRBannerAd * _Nonnull)bannerAd error:(APRError * _Nonnull)error {
+    [aprLogger debugLog:[NSString stringWithFormat:@"onBannerAdClickedRecordedFailed: %@", error.description]];
 }
 
-- (void)onAdImpressionRecorded:(APRBannerAd * _Nonnull)bannerAd {
-    [aprLogger debugLog:@"onAdImpressionRecorded"];
+- (void)onBannerAdImpressionRecorded:(APRBannerAd * _Nonnull)bannerAd {
+    [aprLogger debugLog:@"onBannerAdImpressionRecorded"];
+    [self.delegate didDisplayAdViewAd];
 }
 
-- (void)onAdImpressionRecordedFailed:(APRBannerAd * _Nonnull)bannerAd error:(APRError * _Nonnull)error {
-    [aprLogger debugLog:[NSString stringWithFormat:@"onAdImpressionRecordedFailed: %@", error.description]];
+- (void)onBannerAdImpressionRecordedFailed:(APRBannerAd * _Nonnull)bannerAd error:(APRError * _Nonnull)error {
+    [aprLogger debugLog:[NSString stringWithFormat:@"onBannerAdImpressionRecordedFailed: %@", error.description]];
 }
 
-- (void)onAdLoaded:(APRBannerAd * _Nonnull)bannerAd banner:(UIView * _Nonnull)banner {
-    [aprLogger debugLog:@"onAdLoaded"];
+- (void)onBannerAdLoaded:(APRBannerAd * _Nonnull)bannerAd banner:(UIView * _Nonnull)banner {
+    [aprLogger debugLog:@"onBannerAdLoaded"];
     [self.delegate didLoadAdForAdView:banner];
 }
 
-- (void)onAdLoadedFailed:(APRBannerAd * _Nonnull)bannerAd error:(APRError * _Nonnull)error {
-    [aprLogger debugLog:[NSString stringWithFormat:@"onAdLoadedFailed: %@", error.description]];
-    [self.delegate didFailToLoadAdViewAdWithError:MAAdapterError.unspecified];
+- (void)onBannerAdLoadedFailed:(APRBannerAd * _Nonnull)bannerAd error:(APRError * _Nonnull)error {
+    [aprLogger debugLog:[NSString stringWithFormat:@"onBannerAdLoadedFailed: %@", error.description]];
+    [self.delegate didFailToLoadAdViewAdWithError:APRMaxLoadError(error)];
 }
 
-- (void)onAdNoBid:(APRBannerAd * _Nonnull)bannerAd {
-    [aprLogger debugLog:@"onAdNoBid"];
+- (void)onBannerAdNoBid:(APRBannerAd * _Nonnull)bannerAd {
+    [aprLogger debugLog:@"onBannerAdNoBid"];
     [self.delegate didFailToLoadAdViewAdWithError:MAAdapterError.noFill];
 }
 
@@ -336,17 +334,18 @@ static APRLogger *aprLogger;
 
 - (void)onAdLoadedFailed:(APRNativeAd * _Nonnull)nativeAd error:(APRError * _Nonnull)error {
     [aprLogger debugLog:[NSString stringWithFormat:@"onAdLoadedFailed: %@", error.description]];
-    [self.delegate didFailToLoadNativeAdWithError: MAAdapterError.unspecified];
+    [self.delegate didFailToLoadNativeAdWithError:APRMaxLoadError(error)];
 }
 
 - (void)onAdNoBid:(APRNativeAd * _Nonnull)nativeAd {
     [aprLogger debugLog:@"onAdNoBid"];
-    [self.delegate didFailToLoadNativeAdWithError:MAAdapterError.unspecified];
+    [self.delegate didFailToLoadNativeAdWithError:MAAdapterError.noFill];
 }
 
 - (void)onAdShown:(APRNativeAd * _Nonnull)nativeAd {
+    // On AppierAds 2.x this fires when the video view is built, before anyone sees the ad.
+    // MAAppierNativeAd reports the display once the container is actually on screen.
     [aprLogger debugLog:@"onAdShown"];
-    [self.delegate didDisplayNativeAdWithExtraInfo:nil];
 }
 
 - (instancetype)initWithParentAdapter:(AppierMediationAdapter *)parentAdapter andNotify:(id<MANativeAdAdapterDelegate>)delegate {
@@ -360,64 +359,6 @@ static APRLogger *aprLogger;
 
 @end
 
-@implementation MAAppierNativeAd
-
-- (instancetype)initWithParentAdapter:(AppierMediationAdapter *)parentAdapter builderBlock:(NS_NOESCAPE MANativeAdBuilderBlock)builderBlock {
-    self = [super initWithFormat: MAAdFormat.native builderBlock: builderBlock];
-    if (self)
-    {
-        self.parentAdapter = parentAdapter;
-    }
-    return self;
-}
-
-- (BOOL)prepareForInteractionClickableViews:(NSArray<UIView *> *)clickableViews withContainer:(UIView *)container{
-    APRNativeAd *nativeAd = self.parentAdapter.aprNativeAd;
-    if (!nativeAd)
-    {
-        [aprLogger errorLog:@"Failed to register native ad views: native ad is nil."];
-        return NO;
-    }
-    
-    NSMutableArray *appierClickableViews = [NSMutableArray array];
-    [appierClickableViews addObjectsFromArray: clickableViews];
-    [appierClickableViews addObject: self.mediaView];
-    
-    // foreach clickable views, register click event
-    for (UIView *clickableView in appierClickableViews){
-        [clickableView setUserInteractionEnabled: YES];
-        [clickableView addGestureRecognizer: [[UITapGestureRecognizer alloc] initWithTarget: self action: @selector(onClickableViewClicked:)]];
-    }
-    
-    // set click action for options view
-    if(self.optionsView){
-        [self.optionsView setUserInteractionEnabled: YES];
-        [self.optionsView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget: self action: @selector(onOptionsViewClicked:)]];
-    }
-    return YES;
-}
-
-- (void)onClickableViewClicked:(UITapGestureRecognizer *)gestureRecognizer{
-    APRNativeAd *nativeAd = self.parentAdapter.aprNativeAd;
-    if (!nativeAd)
-    {
-        [aprLogger errorLog:@"Failed to handle click event: native ad is nil."];
-        return;
-    }
-    [nativeAd clickAdViewWithSender:gestureRecognizer];
-}
-
-- (void)onOptionsViewClicked:(UITapGestureRecognizer *)gestureRecognizer{
-    APRNativeAd *nativeAd = self.parentAdapter.aprNativeAd;
-    if (!nativeAd)
-    {
-        [aprLogger errorLog:@"Failed to handle click event for options view: native ad is nil."];
-        return;
-    }
-    [nativeAd clickPrivacyInformationViewWithSender:gestureRecognizer];
-}
-
-@end
 
 
 

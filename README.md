@@ -1,24 +1,27 @@
 # AppierAdsApplovinMediation
 
-[![CI Status](https://img.shields.io/travis/appier-ios-bot/appier-applovin-ios-mediation.svg?style=flat)](https://travis-ci.org/appier-ios-bot/appier-applovin-ios-mediation)
-[![Version](https://img.shields.io/cocoapods/v/appier-applovin-ios-mediation.svg?style=flat)](https://cocoapods.org/pods/appier-applovin-ios-mediation)
-[![License](https://img.shields.io/cocoapods/l/appier-applovin-ios-mediation.svg?style=flat)](https://cocoapods.org/pods/appier-applovin-ios-mediation)
-[![Platform](https://img.shields.io/cocoapods/p/appier-applovin-ios-mediation.svg?style=flat)](https://cocoapods.org/pods/appier-applovin-ios-mediation)
-
-## Example
-
-To run the example project, clone the repo, and run `pod install` from the Example directory first.
-
 ## Requirements
+
+- iOS 13.0 or later
+- AppLovin SDK 13.7.1 or later within 13.x
+- AppierAds 2.3.0 or later within 2.x
 
 ## Installation
 
-AppierAdsApplovinMediation is available through [CocoaPods](https://cocoapods.org). To install
-it, simply add the following line to your Podfile:
+Install with Swift Package Manager. In Xcode, choose **File > Add Package Dependencies** and enter:
 
-```ruby
-pod 'AppierAdsApplovinMediation'
 ```
+https://github.com/appier/ads-ios-applovin-mediation
+```
+
+Or add it to `Package.swift`:
+
+```swift
+.package(url: "https://github.com/appier/ads-ios-applovin-mediation", from: "2.0.0")
+```
+
+and depend on the `AppierAdsApplovinMediation` product. The package brings in AppierAds and the
+AppLovin SDK.
 
 ## Author
 
