@@ -1,0 +1,4 @@
+framework module AppierAdsApplovinMediation {
+  header "AppierMediationAdapter.h"
+  export *
+}
